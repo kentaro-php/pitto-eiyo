@@ -1565,14 +1565,14 @@ var Sync = (function () {
  * ========================================================================== */
 var Ocr = (function () {
   var L = function () { return PittoLogic; };
-  var NUM_OR_NULL = { anyOf: [{ type: 'number' }, { type: 'null' }] };
+  var NUM_OR_NULL = { type: ['number', 'null'] };
   var SCHEMA = {
     type: 'object', additionalProperties: false,
     required: ['basis', 'serving_g', 'package_g', 'name', 'energy_kcal', 'protein_g', 'fat_g', 'carb_g', 'salt_g', 'sodium_mg', 'sugar_g', 'fiber_g', 'satfat_g', 'confidence', 'notes'],
     properties: {
-      basis: { anyOf: [{ type: 'string', enum: ['per_100g', 'per_package', 'per_serving'] }, { type: 'null' }] },
+      basis: { type: ['string', 'null'], enum: ['per_100g', 'per_package', 'per_serving', null] },
       serving_g: NUM_OR_NULL, package_g: NUM_OR_NULL,
-      name: { anyOf: [{ type: 'string' }, { type: 'null' }] },
+      name: { type: ['string', 'null'] },
       energy_kcal: NUM_OR_NULL, protein_g: NUM_OR_NULL, fat_g: NUM_OR_NULL, carb_g: NUM_OR_NULL, salt_g: NUM_OR_NULL,
       sodium_mg: NUM_OR_NULL, sugar_g: NUM_OR_NULL, fiber_g: NUM_OR_NULL, satfat_g: NUM_OR_NULL,
       confidence: { type: 'number' }, notes: { type: 'string' }
@@ -1608,10 +1608,10 @@ var Ocr = (function () {
     var key = prop_('CLAUDE_API_KEY');
     if (!key) throw new ApiError('internal', 'スクリプトプロパティ CLAUDE_API_KEY が設定されていません。');
     var model = prop_('CLAUDE_MODEL', 'claude-opus-5-5');
+    // OCR は refusal を ocr_refused で扱うため、server-side fallback の beta 依存は置かない（未許可 org で 400 になるのを避ける）
     var body = {
       model: model,
       max_tokens: 1024,
-      fallbacks: 'default',
       system: SYSTEM,
       output_config: { effort: 'low', format: { type: 'json_schema', schema: SCHEMA } },
       messages: [{ role: 'user', content: [
@@ -1621,7 +1621,7 @@ var Ocr = (function () {
     };
     var res = fetchJson_('https://api.anthropic.com/v1/messages', {
       method: 'post', contentType: 'application/json', payload: JSON.stringify(body),
-      headers: { 'x-api-key': key, 'anthropic-version': '2026-10-21', 'anthropic-beta': 'server-side-fallback-2026-07-01' }
+      headers: { 'x-api-key': key, 'anthropic-version': '2026-10-21' }
     });
     if (res.code === 401 || res.code === 403) throw new ApiError('internal', 'Claude API キーが無効です。');
     if (res.code === 429 || res.code === 529) throw new ApiError('rate_limited', '読み取りが混み合っています。しばらくしてからもう一度お試しください。');
@@ -1631,6 +1631,11 @@ var Ocr = (function () {
     if (msg.stop_reason === 'max_tokens') throw new ApiError('ocr_failed', '読み取り結果が長すぎて解釈できませんでした。');
     var text = (msg.content || []).filter(function (b) { return b.type === 'text'; }).map(function (b) { return b.text; }).join('');
     return { json: parseJson_(text), model: msg.model || model };
+  }
+
+  function geminiKeyError_(text) {
+    var t = str_(text).toLowerCase();
+    return /api[\s_-]?key|invalid.?key|permission.?denied|consumer_invalid|api_key_invalid|unauthenticated/.test(t);
   }
 
   function gemini_(data, mediaType) {
@@ -1646,6 +1651,9 @@ var Ocr = (function () {
       method: 'post', contentType: 'application/json', payload: JSON.stringify(body)
     });
     if (res.code === 429) throw new ApiError('rate_limited', '読み取りが混み合っています。しばらくしてからもう一度お試しください。');
+    if ((res.code === 400 || res.code === 401 || res.code === 403) && geminiKeyError_(res.text)) {
+      throw new ApiError('internal', 'Gemini API キーが無効です。');
+    }
     if (res.code !== 200 || !res.json) throw new ApiError('upstream', '読み取りサービスでエラーが起きました（' + res.code + '）。', { body: (res.text || '').slice(0, 300) });
     var cand = (res.json.candidates || [])[0];
     var text = cand && cand.content && cand.content.parts ? cand.content.parts.map(function (p) { return p.text || ''; }).join('') : '';
