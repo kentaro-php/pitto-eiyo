@@ -72,6 +72,7 @@
         <input type="file" id="scan-file" class="vh" accept="image/*" capture="environment">
       </div>
       <p class="hint" id="scan-status" aria-live="polite"></p>
+      <p class="hint">栄養成分表示の読み取りは、商品登録画面の「ライブで撮影」または「カメラで撮影」で行います（ここではバーコードのみ読めます）。</p>
     </div>
     <div class="card">
       <div class="field">
@@ -137,8 +138,17 @@
   <section id="view-register" class="view" hidden>
     <div class="topbar"><button class="back" type="button" id="reg-back">← 戻る</button><h1 id="reg-title">商品を登録</h1><span></span></div>
     <div class="card">
-      <p class="hint" id="reg-intro">この商品はまだ登録されていません。パッケージの栄養成分表示を撮影すると、数値を自動で入力します。</p>
+      <p class="hint" id="reg-intro">この商品はまだ登録されていません。栄養成分表示の写真やスクショを添付すると、数値を自動で入力します。</p>
       <div class="ocr-actions">
+        <div class="scanner ocr-scanner off" id="ocr-scanner">
+          <video id="ocr-video" playsinline muted autoplay hidden></video>
+          <div class="frame ocr-frame"></div>
+          <div class="msg" id="ocr-cam-msg">栄養成分表示が画面いっぱいに写るように撮影してください</div>
+        </div>
+        <div class="two">
+          <button class="btn soft" type="button" id="ocr-preview-start">ライブで撮影</button>
+          <button class="btn primary" type="button" id="ocr-capture" disabled>撮って読み取る</button>
+        </div>
         <label class="btn tint" for="ocr-pick" id="ocr-pick-btn">画像を選ぶ（スクショ・保存写真）</label>
         <input type="file" id="ocr-pick" class="vh" accept="image/*">
         <div class="two ocr-secondary">

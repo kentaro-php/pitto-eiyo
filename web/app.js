@@ -124,6 +124,7 @@
   function goto(v) { if (('#' + v) === location.hash) route(); else location.hash = v; }
   function showView(v) {
     if (state.view === 'scan' && v !== 'scan') Scanner.stop();
+    if (state.view === 'register' && v !== 'register') stopOcrPreview();
     state.view = v;
     VIEWS.forEach(function (n) { $('view-' + n).hidden = (n !== v); });
     $('view-login').hidden = true;
@@ -336,7 +337,8 @@
   });
   $('jan-input').addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); $('jan-search').click(); } });
   $('scan-file').addEventListener('change', async function () {
-    var f = this.files && this.files[0]; this.value = '';
+    var input = this;
+    var f = input.files && input.files[0];
     if (!f) return;
     setScanStatus('写真から読み取り中…');
     try {
@@ -345,6 +347,7 @@
       setScanStatus('読み取り成功: ' + code, 'ok');
       handleCode(code);
     } catch (e) { setScanStatus('読み取りでエラーが起きました: ' + (e && e.message ? e.message : e), 'err'); }
+    finally { input.value = ''; }
   });
   var lookupBusy = false;
   async function handleCode(code) {
@@ -487,8 +490,8 @@
     var editing = !!p, custom = L.isCustomJan(editing ? p.jan : state.jan);
     $('reg-title').textContent = editing ? '商品情報を修正' : (custom ? 'バーコードなしで登録' : '商品を登録');
     $('reg-intro').textContent = editing ? '数値を修正して保存します。登録した本人（または管理者）以外の修正は「修正提案」として記録されます。'
-      : custom ? 'バーコードが無い・読めない商品やお店の料理を、名前と栄養成分で登録します（自分だけに表示されます）。栄養成分表示の写真・スクショがあれば「画像を選ぶ」で自動入力できます。無ければ熱量だけでも登録できます。'
-      : 'この商品はまだ登録されていません。栄養成分表示の写真やスクショを添付すると、数値を自動で入力します。';
+      : custom ? 'バーコードが無い・読めない商品やお店の料理を、名前と栄養成分で登録します（自分だけに表示されます）。「ライブで撮影」または画像を選ぶと自動入力できます。無ければ熱量だけでも登録できます。'
+      : 'この商品はまだ登録されていません。「ライブで撮影」で栄養成分表示を撮るか、写真・スクショを添付すると数値を自動で入力します。';
     $('f-jan-field').hidden = custom;
     $('f-error').hidden = true; setMsg('ocr-status', '');
     FIELDS.forEach(function (f) { var el = $('f-' + f); el.classList.remove('lowconf'); });
@@ -507,6 +510,35 @@
     if (!editing && h && h.provider === 'web' && h.filled > 0) applyLookup(h, 'web');
     else if (!editing && h && h.name) setMsg('ocr-status', h.provider === 'web' ? '商品名はウェブ検索から取得しました。栄養成分は見つからなかったので、画像を添付するか手入力してください。' : '商品名は Yahoo!ショッピングから取得しました。栄養成分は画像を添付するか手入力してください。');
     updateOcrPasteBtn();
+    setOcrPreviewUi(false);
+  }
+  function setOcrPreviewUi(active) {
+    var sc = $('ocr-scanner'), vid = $('ocr-video'), cap = $('ocr-capture'), start = $('ocr-preview-start');
+    if (!sc) return;
+    sc.classList.toggle('off', !active);
+    if (vid) vid.hidden = !active;
+    if (cap) cap.disabled = !active;
+    if (start) start.textContent = active ? 'カメラを止める' : 'ライブで撮影';
+    if (!active && $('ocr-cam-msg')) $('ocr-cam-msg').textContent = '栄養成分表示が画面いっぱいに写るように撮影してください';
+  }
+  function stopOcrPreview() {
+    if (Scanner.isPreviewActive()) Scanner.stop();
+    setOcrPreviewUi(false);
+  }
+  async function startOcrPreview() {
+    if (Scanner.isPreviewActive()) { stopOcrPreview(); return; }
+    if (!Scanner.supportsLive()) { setMsg('ocr-status', 'この環境ではライブ撮影が使えません。「カメラで撮影」か「画像を選ぶ」を使ってください。', 'err'); return; }
+    setMsg('ocr-status', '');
+    try {
+      await Scanner.startPreview($('ocr-video'));
+      setOcrPreviewUi(true);
+      $('ocr-cam-msg').textContent = '栄養成分表示を枠の中に入れて「撮って読み取る」を押してください';
+    } catch (e) {
+      var msg = e && e.name === 'NotAllowedError' ? 'カメラの使用が許可されませんでした。ブラウザの設定で許可するか、「カメラで撮影」を使ってください。' :
+        e && e.name === 'NotFoundError' ? 'カメラが見つかりません。' : (e && e.message ? e.message : 'カメラを起動できませんでした。');
+      setMsg('ocr-status', msg, 'err');
+      setOcrPreviewUi(false);
+    }
   }
   function updateOcrPasteBtn() {
     var btn = $('ocr-paste');
@@ -581,7 +613,11 @@
       var data = await Api.request('ocr.parse', { image_base64: img.base64, media_type: img.mediaType }, { timeout: 90000 });
       applyOcr(data.result);
     } catch (e) {
-      var msg = e.code === 'ocr_refused' || e.code === 'ocr_failed' || e.code === 'rate_limited' || e.code === 'upstream' ? e.message : (Api.isNetworkError(e) ? '通信できませんでした。' : (e.message || '読み取りに失敗しました。'));
+      var imgErr = e && (e.message === '画像を開けませんでした' || /画像を開け|decode/i.test(String(e.message || '')));
+      var msg = e.code === 'ocr_refused' || e.code === 'ocr_failed' || e.code === 'rate_limited' || e.code === 'upstream' ? e.message
+        : Api.isNetworkError(e) ? '通信できませんでした。'
+        : imgErr ? '画像を開けませんでした。「ライブで撮影」を試すか、別の写真を選び直してください。'
+        : (e.message || '読み取りに失敗しました。');
       setMsg('ocr-status', msg + ' 手入力もできます。', 'err');
     }
   }
@@ -589,13 +625,29 @@
     var el = $(id);
     if (!el) return;
     el.addEventListener('change', function () {
-      var f = this.files && this.files[0];
-      this.value = '';
-      runOcrFromFile(f);
+      var input = this;
+      var f = input.files && input.files[0];
+      if (!f) return;
+      runOcrFromFile(f).finally(function () { input.value = ''; });
     });
   }
   bindOcrFileInput('ocr-pick');
   bindOcrFileInput('ocr-camera');
+  $('ocr-preview-start').addEventListener('click', startOcrPreview);
+  $('ocr-capture').addEventListener('click', async function () {
+    var btn = $('ocr-capture');
+    if (!Scanner.isPreviewActive()) return;
+    btn.disabled = true;
+    try {
+      var still = Scanner.captureStillToJpeg($('ocr-video'), 1600, 0.85);
+      stopOcrPreview();
+      await runOcrFromFile(still.file);
+    } catch (e) {
+      setMsg('ocr-status', (e && e.message ? e.message : '撮影できませんでした。') + ' もう一度お試しください。', 'err');
+      if (Scanner.isPreviewActive()) btn.disabled = false;
+      else setOcrPreviewUi(false);
+    }
+  });
   $('ocr-paste').addEventListener('click', async function () {
     if (!navigator.clipboard || !navigator.clipboard.read) return;
     try {
