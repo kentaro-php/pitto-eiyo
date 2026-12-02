@@ -519,7 +519,7 @@
     if (!editing && h && h.provider === 'web' && h.filled > 0) applyLookup(h, 'web');
     else if (!editing && h && h.name) setMsg('ocr-status', h.provider === 'web' ? '商品名はウェブ検索から取得しました。栄養成分は見つからなかったので、画像を添付するか手入力してください。' : '商品名は Yahoo!ショッピングから取得しました。栄養成分は画像を添付するか手入力してください。');
     updateOcrPasteBtn();
-    setOcrPreviewUi(false);
+    setOcrPreviewUi(Scanner.isPreviewActive());
   }
   function setOcrPreviewUi(active) {
     var sc = $('ocr-scanner'), vid = $('ocr-video'), cap = $('ocr-capture'), start = $('ocr-preview-start');

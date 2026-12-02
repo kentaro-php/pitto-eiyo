@@ -65,7 +65,12 @@ window.PittoScanner = (function () {
       }
       if (code) {
         if (code === lastCode) lastCount++; else { lastCode = code; lastCount = 1; }
-        if (detector || lastCount >= 2) { var found = code; stop(); onResult(found); return; }
+        if (detector || lastCount >= 2) {
+          var found = code, deliver = onResult;
+          stop();
+          if (deliver) deliver(found);
+          return;
+        }
       }
     } catch (e) { /* 1フレームの失敗は無視 */ }
     timer = setTimeout(loop, detector ? 120 : 170);
