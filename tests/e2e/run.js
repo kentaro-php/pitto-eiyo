@@ -23,7 +23,10 @@ const assert = (cond, msg) => { if (!cond) throw new Error('ASSERT: ' + msg); };
   const shots = [];
   const shot = async (name) => { const f = path.join(outDir, name + '.png'); await page.screenshot({ path: f }); shots.push(f); };
   const base = `http://localhost:${PORT}/`;
+  let e2eStep = 'init';
+  const step = (s) => { e2eStep = s; };
   try {
+    step('home');
     await page.goto(base, { waitUntil: 'load' });
     await page.waitForFunction(() => document.querySelector('#view-home') && !document.querySelector('#view-home').hidden);
     await page.waitForFunction(() => /同期済み|API未設定|オフライン/.test(document.querySelector('#home-sync').textContent));
@@ -41,8 +44,34 @@ const assert = (cond, msg) => { if (!cond) throw new Error('ASSERT: ' + msg); };
     await page.click('#jan-search');
     await page.waitForFunction(() => !document.querySelector('#view-register').hidden);
     assert(await page.inputValue('#f-jan') === '4901234567894', 'JAN 引き継ぎ');
-    // OCR（モックの Claude 応答で自動入力、信頼度 62% → 黄色）
     const pngFile = path.join(__dirname, '..', '..', 'web', 'icons', 'icon-192.png');
+    step('ocr-stale');
+    // OCR 処理中に画面を離れると、完了後もフォームに反映しない
+    await page.route('**/exec', async (route, request) => {
+      const body = request.postData() || '';
+      if (request.method() === 'POST' && body.includes('ocr.parse')) await new Promise((r) => setTimeout(r, 1000));
+      await route.continue();
+    });
+    void page.setInputFiles('#ocr-pick', pngFile);
+    await page.click('#reg-back');
+    await page.waitForFunction(() => !document.querySelector('#view-scan').hidden);
+    await page.click('#scan-back');
+    await page.waitForFunction(() => !document.querySelector('#view-home').hidden);
+    await page.click('#go-custom');
+    await page.waitForFunction(() => !document.querySelector('#view-register').hidden);
+    await page.waitForTimeout(1500);
+    assert(await page.inputValue('#f-energy_kcal') === '', 'OCR 画面遷移後の古い結果が捨てられる');
+    await page.unroute('**/exec');
+    await page.click('#reg-back');
+    await page.waitForFunction(() => !document.querySelector('#view-home').hidden);
+    await page.click('#go-manual');
+    await page.waitForFunction(() => !document.querySelector('#view-scan').hidden);
+    await page.fill('#jan-input', '4901234567894');
+    await page.click('#jan-search');
+    await page.waitForFunction(() => !document.querySelector('#view-register').hidden);
+    assert(await page.inputValue('#f-jan') === '4901234567894', 'OCR 再開');
+    step('ocr-camera');
+    // OCR（モックの Claude 応答で自動入力、信頼度 62% → 黄色）
     await page.setInputFiles('#ocr-camera', pngFile);
     await page.waitForFunction(() => /項目を読み取りました/.test(document.querySelector('#ocr-status').textContent), null, { timeout: 15000 });
     assert(await page.inputValue('#f-energy_kcal') === '121', 'OCR 熱量 (camera input)');
@@ -54,6 +83,64 @@ const assert = (cond, msg) => { if (!cond) throw new Error('ASSERT: ' + msg); };
     assert(await page.inputValue('#f-name') === 'サラダチキン（OCR）', 'OCR 商品名');
     assert(await page.$eval('#f-energy_kcal', el => el.classList.contains('lowconf')), '低信頼度の強調');
     await shot('03-register-ocr');
+
+    const mockCanvasCamera = () => {
+      navigator.mediaDevices.getUserMedia = async () => {
+        const canvas = document.createElement('canvas');
+        canvas.width = 640;
+        canvas.height = 480;
+        let n = 0;
+        setInterval(() => {
+          const ctx = canvas.getContext('2d');
+          ctx.fillStyle = 'rgb(220,220,220)';
+          ctx.fillRect(0, 0, 640, 480);
+          ctx.fillStyle = '#000';
+          ctx.fillText('label ' + (n++), 20, 60);
+        }, 50);
+        return canvas.captureStream(30);
+      };
+    };
+    await page.click('#reg-back');
+    await page.waitForFunction(() => !document.querySelector('#view-scan').hidden);
+    await page.click('#scan-back');
+    await page.waitForFunction(() => !document.querySelector('#view-home').hidden);
+    await page.click('#go-custom');
+    await page.waitForFunction(() => !document.querySelector('#view-register').hidden);
+
+    step('ocr-deny');
+    await page.evaluate(() => {
+      navigator.mediaDevices.getUserMedia = () => Promise.reject(Object.assign(new Error('denied'), { name: 'NotAllowedError' }));
+    });
+    await page.click('#ocr-preview-start');
+    await page.waitForFunction(() => /カメラの使用が許可されません/.test(document.querySelector('#ocr-status').textContent), null, { timeout: 10000 });
+    assert(await page.$eval('#ocr-scanner', (el) => el.classList.contains('off')), '拒否後プレビュー非表示');
+
+    step('ocr-live');
+    await page.evaluate(mockCanvasCamera);
+    await page.click('#ocr-preview-start');
+    await page.waitForFunction(() => !document.querySelector('#ocr-capture').disabled, null, { timeout: 15000 });
+    assert(!(await page.$eval('#ocr-video', (el) => el.hidden)), 'ライブ撮影プレビュー表示');
+    await page.click('#ocr-capture');
+    await page.waitForFunction(() => /項目を読み取りました/.test(document.querySelector('#ocr-status').textContent), null, { timeout: 15000 });
+    assert(await page.inputValue('#f-energy_kcal') === '121', 'ライブ撮影 OCR');
+
+    step('ocr-nav-stop');
+    await page.evaluate(mockCanvasCamera);
+    await page.click('#ocr-preview-start');
+    await page.waitForFunction(() => !document.querySelector('#ocr-capture').disabled, null, { timeout: 15000 });
+    await page.click('#reg-back');
+    await page.waitForFunction(() => !document.querySelector('#view-home').hidden);
+    assert(!(await page.evaluate(() => window.PittoScanner.isPreviewActive())), '画面遷移でカメラ停止');
+    assert(await page.$eval('#ocr-scanner', (el) => el.classList.contains('off')), '遷移後 UI off');
+
+    await page.click('#go-manual');
+    await page.waitForFunction(() => !document.querySelector('#view-scan').hidden);
+    await page.fill('#jan-input', '4901234567894');
+    await page.click('#jan-search');
+    await page.waitForFunction(() => !document.querySelector('#view-register').hidden);
+    await page.setInputFiles('#ocr-pick', pngFile);
+    await page.waitForFunction(() => /項目を読み取りました/.test(document.querySelector('#ocr-status').textContent), null, { timeout: 15000 });
+    assert(await page.inputValue('#f-energy_kcal') === '121', 'OCR 再入力');
     await page.click('#reg-save');
     await page.waitForFunction(() => !document.querySelector('#view-product').hidden);
     await page.waitForTimeout(200);
@@ -146,7 +233,7 @@ const assert = (cond, msg) => { if (!cond) throw new Error('ASSERT: ' + msg); };
     console.log('E2E OK');
   } catch (e) {
     await shot('99-failure');
-    console.error('E2E FAILED:', e.message);
+    console.error('E2E FAILED at step', e2eStep + ':', e.message);
     process.exitCode = 1;
   } finally {
     if (errors.length) { console.log('browser errors:'); errors.forEach(e => console.log('  ' + e)); }

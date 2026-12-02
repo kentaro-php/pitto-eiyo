@@ -27,11 +27,17 @@
   function online() { return navigator.onLine !== false; }
   function setMsg(id, msg, kind) { var el = $(id); if (!el) return; el.textContent = msg || ''; el.className = kind === 'err' ? 'err' : kind === 'ok' ? 'okmsg' : kind === 'warn' ? 'warnmsg' : 'hint'; }
 
+  var ocrRunSeq = 0;
+  var ocrPreviewGen = 0;
+  var ocrPreviewStarting = false;
   var state = {
     authed: false, syncing: false, homeDate: todayStr(), month: todayStr().slice(0, 7),
     product: null, jan: null, hint: null, editId: null, selLog: null, amount: { mode: 'package', amount: 1 }, meal: 'lunch', keepDate: false, ocrUsed: false, hintUsed: false,
     extra: {}, view: 'home'
   };
+
+  function cancelPendingOcr() { ocrRunSeq++; }
+  function ocrRunActive(runId) { return runId === ocrRunSeq && state.view === 'register'; }
 
   /* ---------- 認証と起動 ---------- */
   Api.setTokenProvider(Auth.token);
@@ -124,7 +130,10 @@
   function goto(v) { if (('#' + v) === location.hash) route(); else location.hash = v; }
   function showView(v) {
     if (state.view === 'scan' && v !== 'scan') Scanner.stop();
-    if (state.view === 'register' && v !== 'register') stopOcrPreview();
+    if (state.view === 'register' && v !== 'register') {
+      cancelPendingOcr();
+      stopOcrPreview();
+    }
     state.view = v;
     VIEWS.forEach(function (n) { $('view-' + n).hidden = (n !== v); });
     $('view-login').hidden = true;
@@ -522,22 +531,37 @@
     if (!active && $('ocr-cam-msg')) $('ocr-cam-msg').textContent = '栄養成分表示が画面いっぱいに写るように撮影してください';
   }
   function stopOcrPreview() {
-    if (Scanner.isPreviewActive()) Scanner.stop();
+    ocrPreviewGen++;
+    ocrPreviewStarting = false;
+    Scanner.stop();
     setOcrPreviewUi(false);
+    var start = $('ocr-preview-start');
+    if (start) start.disabled = false;
   }
   async function startOcrPreview() {
+    if (ocrPreviewStarting) return;
     if (Scanner.isPreviewActive()) { stopOcrPreview(); return; }
     if (!Scanner.supportsLive()) { setMsg('ocr-status', 'この環境ではライブ撮影が使えません。「カメラで撮影」か「画像を選ぶ」を使ってください。', 'err'); return; }
+    var startBtn = $('ocr-preview-start');
+    var gen = ++ocrPreviewGen;
     setMsg('ocr-status', '');
+    ocrPreviewStarting = true;
+    if (startBtn) startBtn.disabled = true;
     try {
       await Scanner.startPreview($('ocr-video'));
+      if (gen !== ocrPreviewGen || state.view !== 'register') { Scanner.stop(); setOcrPreviewUi(false); return; }
       setOcrPreviewUi(true);
       $('ocr-cam-msg').textContent = '栄養成分表示を枠の中に入れて「撮って読み取る」を押してください';
     } catch (e) {
+      if (gen !== ocrPreviewGen) return;
+      Scanner.stop();
       var msg = e && e.name === 'NotAllowedError' ? 'カメラの使用が許可されませんでした。ブラウザの設定で許可するか、「カメラで撮影」を使ってください。' :
         e && e.name === 'NotFoundError' ? 'カメラが見つかりません。' : (e && e.message ? e.message : 'カメラを起動できませんでした。');
       setMsg('ocr-status', msg, 'err');
       setOcrPreviewUi(false);
+    } finally {
+      if (gen === ocrPreviewGen) ocrPreviewStarting = false;
+      if (startBtn && gen === ocrPreviewGen) startBtn.disabled = false;
     }
   }
   function updateOcrPasteBtn() {
@@ -605,14 +629,23 @@
   });
   async function runOcrFromFile(f) {
     if (!f) return;
-    if (!Api.isConfigured() || !online()) { setMsg('ocr-status', '自動読み取りには通信が必要です。表示を見ながら手入力してください。', 'err'); return; }
-    $('ocr-status').innerHTML = '<span class="spin"></span>読み取り中…（10秒ほどかかります）';
+    if (state.view !== 'register') return;
+    var runId = ++ocrRunSeq;
+    if (!Api.isConfigured() || !online()) {
+      if (ocrRunActive(runId)) setMsg('ocr-status', '自動読み取りには通信が必要です。表示を見ながら手入力してください。', 'err');
+      return;
+    }
+    if (ocrRunActive(runId)) $('ocr-status').innerHTML = '<span class="spin"></span>読み取り中…（10秒ほどかかります）';
     try {
       var img = await Scanner.shrinkToJpeg(f, 1600, 0.85);
+      if (!ocrRunActive(runId)) return;
       if (img.bytes > 4500000) img = await Scanner.shrinkToJpeg(f, 1100, 0.8);
+      if (!ocrRunActive(runId)) return;
       var data = await Api.request('ocr.parse', { image_base64: img.base64, media_type: img.mediaType }, { timeout: 90000 });
+      if (!ocrRunActive(runId)) return;
       applyOcr(data.result);
     } catch (e) {
+      if (!ocrRunActive(runId)) return;
       var imgErr = e && (e.message === '画像を開けませんでした' || /画像を開け|decode/i.test(String(e.message || '')));
       var msg = e.code === 'ocr_refused' || e.code === 'ocr_failed' || e.code === 'rate_limited' || e.code === 'upstream' ? e.message
         : Api.isNetworkError(e) ? '通信できませんでした。'
@@ -636,16 +669,20 @@
   $('ocr-preview-start').addEventListener('click', startOcrPreview);
   $('ocr-capture').addEventListener('click', async function () {
     var btn = $('ocr-capture');
-    if (!Scanner.isPreviewActive()) return;
+    var startBtn = $('ocr-preview-start');
+    if (!Scanner.isPreviewActive() || ocrPreviewStarting) return;
     btn.disabled = true;
+    if (startBtn) startBtn.disabled = true;
     try {
       var still = Scanner.captureStillToJpeg($('ocr-video'), 1600, 0.85);
       stopOcrPreview();
       await runOcrFromFile(still.file);
     } catch (e) {
-      setMsg('ocr-status', (e && e.message ? e.message : '撮影できませんでした。') + ' もう一度お試しください。', 'err');
+      if (state.view === 'register') setMsg('ocr-status', (e && e.message ? e.message : '撮影できませんでした。') + ' もう一度お試しください。', 'err');
       if (Scanner.isPreviewActive()) btn.disabled = false;
       else setOcrPreviewUi(false);
+    } finally {
+      if (startBtn && state.view === 'register') startBtn.disabled = false;
     }
   });
   $('ocr-paste').addEventListener('click', async function () {
