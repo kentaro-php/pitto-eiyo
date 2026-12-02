@@ -3,11 +3,13 @@
  *    ZXing（純JS）で中央の帯を数回/秒デコードする。同じ値が2回続いたら確定（誤読対策）。
  *  - 写真: <input type=file capture> の静止画から ZXing / BarcodeDetector で読む（ホーム画面モードなど
  *    カメラが使えない環境の予備手段）。
- *  - OCR 用に画像を縮小して JPEG/base64 にする shrinkToJpeg も提供。 */
+ *  - OCR 用に画像を縮小して JPEG/base64 にする shrinkToJpeg も提供。
+ *  - 栄養成分表示: startPreview でプレビューのみ、captureStillToJpeg で全画面を撮って File 化。 */
 window.PittoScanner = (function () {
   'use strict';
   var L = window.PittoLogic;
   var stream = null, running = false, timer = null, video = null, onResult = null, onStatus = null;
+  var mode = null;
   var lastCode = null, lastCount = 0, reader = null, detector = null, canvas = null, detectorChecked = false;
 
   function supportsLive() {
@@ -32,13 +34,16 @@ window.PittoScanner = (function () {
     } catch (e) { detector = null; }
     return detector;
   }
+  var videoConstraints = { video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false };
+
   async function start(videoEl, cb, statusCb) {
     stop();
     video = videoEl; onResult = cb; onStatus = statusCb || function () {};
     if (!supportsLive()) { var err = new Error('この環境ではカメラを使えません。'); err.code = 'unsupported'; throw err; }
-    stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false });
+    stream = await navigator.mediaDevices.getUserMedia(videoConstraints);
     video.srcObject = stream;
     try { await video.play(); } catch (e) { /* autoplay はユーザー操作後なら通る */ }
+    mode = 'barcode';
     running = true; lastCode = null; lastCount = 0;
     await nativeDetector();
     if (!detector) reader = zxingReader();
@@ -60,7 +65,12 @@ window.PittoScanner = (function () {
       }
       if (code) {
         if (code === lastCode) lastCount++; else { lastCode = code; lastCount = 1; }
-        if (detector || lastCount >= 2) { var found = code; stop(); onResult(found); return; }
+        if (detector || lastCount >= 2) {
+          var found = code, deliver = onResult;
+          stop();
+          if (deliver) deliver(found);
+          return;
+        }
       }
     } catch (e) { /* 1フレームの失敗は無視 */ }
     timer = setTimeout(loop, detector ? 120 : 170);
@@ -84,11 +94,54 @@ window.PittoScanner = (function () {
   }
   function stop() {
     running = false;
+    mode = null;
     clearTimeout(timer);
     if (stream) { stream.getTracks().forEach(function (t) { t.stop(); }); stream = null; }
     if (video) { try { video.pause(); video.srcObject = null; } catch (e) { /* noop */ } }
+    video = null;
+    onResult = null;
+    onStatus = null;
   }
   function isRunning() { return running; }
+  function isPreviewActive() { return !!stream && mode === 'preview'; }
+
+  /** 栄養成分OCR用: バーコード読取ループなしのカメラプレビュー */
+  async function startPreview(videoEl) {
+    stop();
+    video = videoEl;
+    if (!supportsLive()) { var err = new Error('この環境ではカメラを使えません。'); err.code = 'unsupported'; throw err; }
+    stream = await navigator.mediaDevices.getUserMedia(videoConstraints);
+    video.srcObject = stream;
+    try { await video.play(); } catch (e) { /* autoplay はユーザー操作後なら通る */ }
+    mode = 'preview';
+    running = false;
+  }
+
+  /** プレビュー中の video から全画面を JPEG にして File を返す（OCR 送信用） */
+  function captureStillToJpeg(videoEl, maxSide, quality) {
+    var el = videoEl || video;
+    if (!el) throw new Error('カメラが起動していません。');
+    var vw = el.videoWidth, vh = el.videoHeight;
+    if (!vw || !vh || el.readyState < 2) throw new Error('カメラの映像がまだ準備できていません。もう少し待ってから撮影してください。');
+    var side = maxSide || 1600;
+    var scale = Math.min(1, side / Math.max(vw, vh));
+    var dw = Math.max(1, Math.round(vw * scale)), dh = Math.max(1, Math.round(vh * scale));
+    var c = document.createElement('canvas');
+    c.width = dw; c.height = dh;
+    c.getContext('2d').drawImage(el, 0, 0, vw, vh, 0, 0, dw, dh);
+    var dataUrl = c.toDataURL('image/jpeg', quality || 0.85);
+    var base64 = dataUrl.split(',')[1];
+    var bin = atob(base64);
+    var arr = new Uint8Array(bin.length);
+    for (var i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+    var blob = new Blob([arr], { type: 'image/jpeg' });
+    return {
+      file: new File([blob], 'ocr-capture.jpg', { type: 'image/jpeg' }),
+      base64: base64,
+      mediaType: 'image/jpeg',
+      bytes: arr.length
+    };
+  }
 
   /* ---------- 静止画 ---------- */
   async function loadImage(file) {
@@ -147,5 +200,9 @@ window.PittoScanner = (function () {
     if (bmp.url) URL.revokeObjectURL(bmp.url);
     return { base64: dataUrl.split(',')[1], mediaType: 'image/jpeg', bytes: Math.round((dataUrl.length - 23) * 3 / 4) };
   }
-  return { supportsLive: supportsLive, start: start, stop: stop, isRunning: isRunning, decodeFile: decodeFile, shrinkToJpeg: shrinkToJpeg };
+  return {
+    supportsLive: supportsLive, start: start, stop: stop, isRunning: isRunning,
+    startPreview: startPreview, isPreviewActive: isPreviewActive, captureStillToJpeg: captureStillToJpeg,
+    decodeFile: decodeFile, shrinkToJpeg: shrinkToJpeg
+  };
 })();

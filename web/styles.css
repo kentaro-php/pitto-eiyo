@@ -100,7 +100,11 @@ button,.btn,.pill,.chip,.tab,.mini,.item{appearance:none;-webkit-appearance:none
 .okmsg{font-size:13px;color:var(--good);margin:0;font-weight:600}
 .warnmsg{font-size:13px;color:var(--warn);margin:0;font-weight:600}
 .pname{font-size:18px;font-weight:700;overflow-wrap:anywhere}
-.vh{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap;opacity:0}
+.vh{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0;opacity:.01}
+.ocr-scanner.off{aspect-ratio:4/3;min-height:120px}
+.ocr-scanner .ocr-frame{top:12%;bottom:12%;left:6%;right:6%}
+.ocr-scanner .ocr-frame::after{display:none}
+.ocr-scanner.off video{display:none}
 .unitrow{display:grid;grid-template-columns:1fr auto;gap:10px;align-items:center}
 .unit{color:var(--muted);font-size:15px;white-space:nowrap}
 .check{display:flex;gap:10px;align-items:flex-start;font-size:14px;cursor:pointer}
