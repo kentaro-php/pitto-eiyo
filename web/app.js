@@ -627,6 +627,19 @@
       else handleApiError(e);
     } finally { btn.disabled = false; }
   });
+  /** upstream の details.body（Claude/Gemini の JSON 本文）から短い理由を抜き出す */
+  function ocrUpstreamDetail(body) {
+    if (!body) return '';
+    var text = String(body);
+    try {
+      var j = JSON.parse(text);
+      var m = (j.error && j.error.message) || (j.error && typeof j.error === 'string' ? j.error : null) || j.message;
+      if (m) text = String(m);
+    } catch (err) { /* 生テキストのまま */ }
+    text = text.replace(/\s+/g, ' ').trim();
+    if (!text) return '';
+    return text.length > 120 ? text.slice(0, 117) + '…' : text;
+  }
   async function runOcrFromFile(f) {
     if (!f) return;
     if (state.view !== 'register') return;
@@ -651,6 +664,10 @@
         : Api.isNetworkError(e) ? '通信できませんでした。'
         : imgErr ? '画像を開けませんでした。「ライブで撮影」を試すか、別の写真を選び直してください。'
         : (e.message || '読み取りに失敗しました。');
+      if (e.code === 'upstream') {
+        var detail = ocrUpstreamDetail(e.details && e.details.body);
+        if (detail) msg = msg.replace(/。\s*$/, '') + ': ' + detail + '。';
+      }
       setMsg('ocr-status', msg + ' 手入力もできます。', 'err');
     }
   }

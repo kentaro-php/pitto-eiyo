@@ -140,9 +140,10 @@ test('API 一連のシナリオ（devモード）', () => {
   assert.equal(ocr.data.result.salt_g, 1.19); assert.equal(ocr.data.result.basis, 'per_package'); assert.equal(ocr.data.result.filled, 5); assert.equal(ocr.data.provider, 'claude');
   const req = gas.state.fetchCalls.find(c => c.url.includes('api.anthropic.com'));
   const body = JSON.parse(req.opts.payload);
-  assert.equal(body.model, 'claude-opus-5-5'); assert.equal(body.fallbacks, 'default'); assert.equal(body.output_config.format.type, 'json_schema'); assert.equal(body.output_config.effort, 'low');
+  assert.equal(body.model, 'claude-opus-5-5'); assert.equal(body.fallbacks, undefined, 'OCR は beta fallbacks を送らない'); assert.equal(body.output_config.format.type, 'json_schema'); assert.equal(body.output_config.effort, 'low');
+  assert.equal(body.output_config.format.schema.properties.energy_kcal.type[0], 'number');
   assert.equal(body.messages[0].content[0].type, 'image'); assert.equal(body.messages[0].content[0].source.media_type, 'image/jpeg');
-  assert.equal(req.opts.headers['anthropic-version'], '2026-10-21'); assert.equal(req.opts.headers['anthropic-beta'], 'server-side-fallback-2026-07-01');
+  assert.equal(req.opts.headers['anthropic-version'], '2026-10-21'); assert.equal(req.opts.headers['anthropic-beta'], undefined, 'OCR は beta ヘッダ不要');
   assert.equal(gas.call('ocr.parse', { image_base64: '' }).error.code, 'validation');
 
   // account.delete
@@ -180,7 +181,10 @@ test('OCR: refusal / 不正JSON / Gemini 切替', () => {
       if (mode === 'junk') return { code: 200, body: { stop_reason: 'end_turn', content: [{ type: 'text', text: 'not json' }] } };
       return { code: 500, body: 'oops' };
     }
-    if (url.includes('generativelanguage')) return { code: 200, body: { candidates: [{ content: { parts: [{ text: '```json\n{"basis":"per_100g","energy_kcal":62,"protein_g":3.6,"fat_g":3,"carb_g":4.9,"salt_g":0.1,"confidence":0.8,"notes":""}\n```' }] } }] } };
+    if (url.includes('generativelanguage')) {
+      if (mode === 'gemini-bad-key') return { code: 400, body: { error: { message: 'API key not valid. Please pass a valid API key.', status: 'INVALID_ARGUMENT' } } };
+      return { code: 200, body: { candidates: [{ content: { parts: [{ text: '```json\n{"basis":"per_100g","energy_kcal":62,"protein_g":3.6,"fat_g":3,"carb_g":4.9,"salt_g":0.1,"confidence":0.8,"notes":""}\n```' }] } }] } };
+    }
     throw new Error('unexpected ' + url);
   } });
   const img = { image_base64: Buffer.from('img').toString('base64') };
@@ -190,6 +194,9 @@ test('OCR: refusal / 不正JSON / Gemini 切替', () => {
   gas.state.props.OCR_PROVIDER = 'gemini';
   const g = gas.call('ocr.parse', img);
   assert.equal(g.ok, true, JSON.stringify(g)); assert.equal(g.data.provider, 'gemini'); assert.equal(g.data.result.energy_kcal, 62); assert.equal(g.data.result.serving_g, null);
+  mode = 'gemini-bad-key';
+  const badKey = gas.call('ocr.parse', img);
+  assert.equal(badKey.ok, false); assert.equal(badKey.error.code, 'internal'); assert.match(badKey.error.message, /Gemini API キー/);
 });
 
 test('ウェブ照会（Claude web_search をモック）: 自動保存 / 要確認ヒント / キャッシュ / pause_turn', () => {
