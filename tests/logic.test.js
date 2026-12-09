@@ -110,6 +110,96 @@ test('isFoodJan / normJan / normSearchText', () => {
   assert.equal(L.normalizeProduct({ jan: 'food:gohan', name: 'ご飯', serving_basis: 'per_serving', serving_g: 150, energy_kcal: 234 }).jan, 'food:gohan');
 });
 
+test('parseNutritionLabel: 表示文と OCR の誤認から 5 項目を取る', () => {
+  const chicken = L.parseNutritionLabel([
+    '末養成分表示 ( 1本110g当たり )',
+    'エネルギー 121kcal',
+    'たんばぱく質 26.0g',
+    '脂質 1.6g',
+    '交水化物 0.5g',
+    '食塩相当量 1.2g'
+  ].join('\n'));
+  assert.equal(chicken.basis, 'per_package');
+  assert.equal(chicken.serving_g, 110);
+  assert.equal(chicken.package_g, 110);
+  assert.equal(chicken.energy_kcal, 121);
+  assert.equal(chicken.protein_g, 26);
+  assert.equal(chicken.fat_g, 1.6);
+  assert.equal(chicken.carb_g, 0.5);
+  assert.equal(chicken.salt_g, 1.2);
+  assert.equal(chicken.filled, 5);
+  assert.ok(chicken.confidence < 0.7, '端末読み取りは要確認');
+
+  const beer = L.parseNutritionLabel([
+    '末養成分表示 ( 100ml当たり )',
+    'エネルギー 42kcal',
+    'たんばぱく質 0.5g',
+    '脂質 0g',
+    '交水化物 3.1g',
+    '糖質 3.0g',
+    '食物繊維 0.1g',
+    '食塩相当量 0g',
+    '内容量 500ml'
+  ].join('\n'));
+  assert.equal(beer.basis, 'per_100g');
+  assert.equal(beer.serving_g, null);
+  assert.equal(beer.package_g, 500);
+  assert.equal(beer.quantity_text, '500ml');
+  assert.equal(beer.energy_kcal, 42);
+  assert.equal(beer.protein_g, 0.5);
+  assert.equal(beer.fat_g, 0);
+  assert.equal(beer.carb_g, 3.1);
+  assert.equal(beer.sugar_g, 3);
+  assert.equal(beer.fiber_g, 0.1);
+  assert.equal(beer.salt_g, 0);
+  assert.equal(beer.filled, 5);
+
+  const fuzzy = L.parseNutritionLabel([
+    '貯養成分表示 ( 100g当たり )',
+    'エネルギー      250kcal',
+    'たんばぱく質 8.g',
+    '脂質         12.5g',
+    'ー飽和脂肪酸 3.2g',
+    '競水化物      28.1g',
+    'ー糖質       25.0g',
+    'ー食物繊維 3.1g',
+    '食塩相当量 1.5g',
+    '(ナトリウム 590mg )'
+  ].join('\n'));
+  assert.equal(fuzzy.basis, 'per_100g');
+  assert.equal(fuzzy.energy_kcal, 250);
+  assert.equal(fuzzy.protein_g, 8);
+  assert.equal(fuzzy.fat_g, 12.5);
+  assert.equal(fuzzy.satfat_g, 3.2);
+  assert.equal(fuzzy.carb_g, 28.1);
+  assert.equal(fuzzy.sugar_g, 25);
+  assert.equal(fuzzy.fiber_g, 3.1);
+  assert.equal(fuzzy.salt_g, 1.5);
+  assert.equal(fuzzy.sodium_mg, 590);
+
+  const sodium = L.parseNutritionLabel('栄養成分表示（1包装あたり）\nエネルギー 100kcal\nたんぱく質 5g\n脂質 2g\n炭水化物 10g\nナトリウム 470mg');
+  assert.equal(sodium.basis, 'per_package');
+  assert.equal(sodium.salt_g, 1.19);
+  assert.match(sodium.notes, /ナトリウム/);
+
+  const kj = L.parseNutritionLabel('1食(80g)当たり\nエネルギー 176kJ（42kcal）\nたんぱく質 3g\n脂質 1g\n炭水化物 4g\n食塩相当量 0.4g');
+  assert.equal(kj.basis, 'per_serving');
+  assert.equal(kj.serving_g, 80);
+  assert.equal(kj.energy_kcal, 42);
+
+  const range = L.parseNutritionLabel('100g当たり\nエネルギー 42kcal\nたんぱく質 0.5g\n脂質 0g\n炭水化物 3.1g\n食物繊維 0～0.2g\n食塩相当量 0g');
+  assert.equal(range.fiber_g, 0.1);
+  assert.match(range.notes, /範囲/);
+
+  const wide = L.parseNutritionLabel('エネルギー　１２１ｋｃａｌ\nたんぱく質　２６．０ｇ\n脂質　１．６ｇ\n炭水化物　０．５ｇ\n食塩相当量　１．２ｇ');
+  assert.equal(wide.energy_kcal, 121);
+  assert.equal(wide.protein_g, 26);
+  assert.equal(wide.filled, 5);
+
+  assert.equal(L.parseNutritionLabel('原材料 小麦粉').filled, 0);
+  assert.equal(L.parseNutritionLabel('').filled, 0);
+});
+
 test('isCustomJan / isPseudoJan（バーコードの無い商品の疑似 JAN）', () => {
   assert.equal(L.isCustomJan('custom:new'), true); assert.equal(L.isCustomJan('custom:' + 'a'.repeat(32)), true);
   assert.equal(L.isCustomJan('custom:'), false); assert.equal(L.isCustomJan('custom:Bad id'), false); assert.equal(L.isCustomJan('food:gohan'), false);

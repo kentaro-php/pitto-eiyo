@@ -27,6 +27,8 @@ function sha256Hex_(s) {
   return bytes.map(function (b) { return ('0' + (b & 0xff).toString(16)).slice(-2); }).join('');
 }
 function str_(v) { return v === null || v === undefined ? '' : String(v); }
+/** スクリプトプロパティの API キー。貼り付け時の空白・引用符では 401 になるので除く */
+function apiKey_(name) { return str_(prop_(name)).replace(/[\s'"]/g, ''); }
 function truthy_(v) { return v === true || v === 'true' || v === 'TRUE' || v === 1 || v === '1'; }
 /** fetch の共通ラッパ。失敗時は null ではなく例外（呼び出し側で握りつぶすか決める） */
 function fetchJson_(url, options) {

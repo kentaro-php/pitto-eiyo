@@ -199,6 +199,25 @@ test('OCR: refusal / 不正JSON / Gemini 切替', () => {
   assert.equal(badKey.ok, false); assert.equal(badKey.error.code, 'internal'); assert.match(badKey.error.message, /Gemini API キー/);
 });
 
+test('OCR: Claude のキーが無効なら Gemini に切り替え、キーの空白は除く', () => {
+  const gas = createGas({ properties: { CLAUDE_API_KEY: ' sk-bad ', GEMINI_API_KEY: '"g"' }, fetch: (url, opts) => {
+    if (url.includes('anthropic')) {
+      assert.equal(opts.headers['x-api-key'], 'sk-bad');
+      return { code: 401, body: { error: { message: 'invalid x-api-key' } } };
+    }
+    if (url.includes('generativelanguage')) {
+      assert.ok(url.includes('key=g'), url);
+      return { code: 200, body: { candidates: [{ content: { parts: [{ text: '{"basis":"per_package","serving_g":110,"package_g":110,"name":"サラダチキン","energy_kcal":121,"protein_g":26,"fat_g":1.6,"carb_g":0.5,"salt_g":1.2,"confidence":0.8,"notes":""}' }] } }] } };
+    }
+    throw new Error('unexpected ' + url);
+  } });
+  const g = gas.call('ocr.parse', { image_base64: Buffer.from('img').toString('base64') });
+  assert.equal(g.ok, true, JSON.stringify(g));
+  assert.equal(g.data.provider, 'gemini');
+  assert.equal(g.data.result.energy_kcal, 121);
+  assert.equal(g.data.result.salt_g, 1.2);
+});
+
 test('ウェブ照会（Claude web_search をモック）: 自動保存 / 要確認ヒント / キャッシュ / pause_turn', () => {
   const WEB_JAN = '4902105001011';
   const LOW_JAN = '4901777298088';

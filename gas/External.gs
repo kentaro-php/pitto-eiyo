@@ -37,7 +37,7 @@ var External = (function () {
   /** JAN → ウェブ検索で商品名と栄養成分を読む。見つからない／未設定／失敗は null */
   function webLookup(jan, nameHint) {
     if (prop_('WEB_LOOKUP', '1') !== '1') return null;
-    var key = prop_('CLAUDE_API_KEY');
+    var key = apiKey_('CLAUDE_API_KEY');
     if (!key) return null;
     var cache = null, cacheKey = 'weblookup:' + jan;
     try { cache = CacheService.getScriptCache(); } catch (e) { cache = null; }
