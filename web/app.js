@@ -640,36 +640,65 @@
     if (!text) return '';
     return text.length > 120 ? text.slice(0, 117) + '…' : text;
   }
+  function showOcrBusy(html) {
+    var el = $('ocr-status');
+    if (!el) return;
+    el.className = 'hint';
+    el.innerHTML = html;
+  }
   async function runOcrFromFile(f) {
     if (!f) return;
     if (state.view !== 'register') return;
     var runId = ++ocrRunSeq;
-    if (!Api.isConfigured() || !online()) {
-      if (ocrRunActive(runId)) setMsg('ocr-status', '自動読み取りには通信が必要です。表示を見ながら手入力してください。', 'err');
-      return;
-    }
-    if (ocrRunActive(runId)) $('ocr-status').innerHTML = '<span class="spin"></span>読み取り中…（10秒ほどかかります）';
+    var serverErr = null;
+    var img = null;
     try {
-      var img = await Scanner.shrinkToJpeg(f, 1600, 0.85);
+      img = await Scanner.shrinkToJpeg(f, 1600, 0.85);
       if (!ocrRunActive(runId)) return;
       if (img.bytes > 4500000) img = await Scanner.shrinkToJpeg(f, 1100, 0.8);
       if (!ocrRunActive(runId)) return;
-      var data = await Api.request('ocr.parse', { image_base64: img.base64, media_type: img.mediaType }, { timeout: 90000 });
-      if (!ocrRunActive(runId)) return;
-      applyOcr(data.result);
     } catch (e) {
-      if (!ocrRunActive(runId)) return;
-      var imgErr = e && (e.message === '画像を開けませんでした' || /画像を開け|decode/i.test(String(e.message || '')));
-      var msg = e.code === 'ocr_refused' || e.code === 'ocr_failed' || e.code === 'rate_limited' || e.code === 'upstream' ? e.message
-        : Api.isNetworkError(e) ? '通信できませんでした。'
-        : imgErr ? '画像を開けませんでした。「ライブで撮影」を試すか、別の写真を選び直してください。'
-        : (e.message || '読み取りに失敗しました。');
-      if (e.code === 'upstream') {
-        var detail = ocrUpstreamDetail(e.details && e.details.body);
-        if (detail) msg = msg.replace(/。\s*$/, '') + ': ' + detail + '。';
-      }
-      setMsg('ocr-status', msg + ' 手入力もできます。', 'err');
+      if (ocrRunActive(runId)) setMsg('ocr-status', '画像を開けませんでした。「ライブで撮影」を試すか、別の写真を選び直してください。', 'err');
+      return;
     }
+    if (Api.isConfigured() && online()) {
+      if (ocrRunActive(runId)) showOcrBusy('<span class="spin"></span>読み取り中…（10秒ほどかかります）');
+      try {
+        var data = await Api.request('ocr.parse', { image_base64: img.base64, media_type: img.mediaType }, { timeout: 90000 });
+        if (!ocrRunActive(runId)) return;
+        if (data && data.result && data.result.filled > 0) { applyOcr(data.result); return; }
+        serverErr = { code: 'ocr_failed', message: '数値を読み取れませんでした。' };
+      } catch (e) { serverErr = e; }
+    }
+    if (!ocrRunActive(runId)) return;
+    var local = null;
+    if (window.PittoLabelOcr) {
+      try {
+        showOcrBusy('<span class="spin"></span>端末で栄養成分表示を読み取っています…（初回は少し時間がかかります）');
+        var parsed = await PittoLabelOcr.parseFile('data:' + img.mediaType + ';base64,' + img.base64, function (m) {
+          if (!ocrRunActive(runId)) return;
+          var pct = m && typeof m.progress === 'number' ? Math.round(m.progress * 100) : null;
+          var phase = m && m.status === 'recognizing text' ? '文字を読んでいます' : '読み取りの準備をしています';
+          showOcrBusy('<span class="spin"></span>端末で' + phase + (pct == null ? '' : ' ' + pct + '%') + '…');
+        });
+        local = parsed && parsed.result;
+      } catch (e2) { /* 端末側も失敗したときは下のメッセージ */ }
+    }
+    if (!ocrRunActive(runId)) return;
+    if (local && local.filled > 0) { applyOcr(local); return; }
+    var e = serverErr || {};
+    if (!Api.isConfigured()) e = { code: 'no_api', message: 'APIのURLが設定されていません。' };
+    else if (!online() && !e.message) e = { code: 'network', message: '通信できませんでした。' };
+    var imgErr = e && (e.message === '画像を開けませんでした' || /画像を開け|decode/i.test(String(e.message || '')));
+    var msg = e.code === 'ocr_refused' || e.code === 'ocr_failed' || e.code === 'rate_limited' || e.code === 'upstream' ? e.message
+      : Api.isNetworkError(e) ? '通信できませんでした。'
+      : imgErr ? '画像を開けませんでした。「ライブで撮影」を試すか、別の写真を選び直してください。'
+      : (e.message || '読み取りに失敗しました。');
+    if (e.code === 'upstream') {
+      var detail = ocrUpstreamDetail(e.details && e.details.body);
+      if (detail) msg = msg.replace(/。\s*$/, '') + ': ' + detail + '。';
+    }
+    setMsg('ocr-status', msg + ' 端末でも数値を読み取れませんでした。手入力もできます。', 'err');
   }
   function bindOcrFileInput(id) {
     var el = $(id);
@@ -731,6 +760,7 @@
     if (typeof r.serving_g === 'number') $('f-serving-g').value = r.serving_g;
     if (typeof r.package_g === 'number') $('f-package-g').value = r.package_g;
     if (r.name && !$('f-name').value.trim()) $('f-name').value = r.name;
+    if (r.quantity_text && !$('f-qty').value.trim()) $('f-qty').value = r.quantity_text;
     state.ocrUsed = filled > 0;
     var conf = Math.round((r.confidence || 0) * 100);
     if (!filled) setMsg('ocr-status', '数値を読み取れませんでした。栄養成分表示が大きく写る画像を選び直すか、手入力してください。', 'err');

@@ -43,12 +43,26 @@ var Ocr = (function () {
     if (data.length > 7000000) throw new ApiError('validation', '画像が大きすぎます（5MB以下にしてください）。', { field: 'image_base64' });
     var mediaType = ['image/jpeg', 'image/png', 'image/webp', 'image/gif'].indexOf(params.media_type) >= 0 ? params.media_type : 'image/jpeg';
     var provider = prop_('OCR_PROVIDER', 'claude');
-    var raw = provider === 'gemini' ? gemini_(data, mediaType) : claude_(data, mediaType);
-    return { result: normalize_(raw.json), provider: provider, model: raw.model };
+    if (provider === 'gemini') {
+      var only = gemini_(data, mediaType);
+      return { result: normalize_(only.json), provider: 'gemini', model: only.model };
+    }
+    try {
+      var raw = claude_(data, mediaType);
+      return { result: normalize_(raw.json), provider: 'claude', model: raw.model };
+    } catch (e) {
+      // Claude のキーが無効・未設定でも、Gemini のキーがあれば写真から同じ項目を埋める
+      var authFailed = e instanceof ApiError && e.code === 'internal' && /キーが無効|設定されていません/.test(str_(e.message));
+      if (authFailed && apiKey_('GEMINI_API_KEY')) {
+        var g = gemini_(data, mediaType);
+        return { result: normalize_(g.json), provider: 'gemini', model: g.model };
+      }
+      throw e;
+    }
   }
 
   function claude_(data, mediaType) {
-    var key = prop_('CLAUDE_API_KEY');
+    var key = apiKey_('CLAUDE_API_KEY');
     if (!key) throw new ApiError('internal', 'スクリプトプロパティ CLAUDE_API_KEY が設定されていません。');
     var model = prop_('CLAUDE_MODEL', 'claude-opus-5-5');
     // OCR は refusal を ocr_refused で扱うため、server-side fallback の beta 依存は置かない（未許可 org で 400 になるのを避ける）
@@ -82,7 +96,7 @@ var Ocr = (function () {
   }
 
   function gemini_(data, mediaType) {
-    var key = prop_('GEMINI_API_KEY');
+    var key = apiKey_('GEMINI_API_KEY');
     if (!key) throw new ApiError('internal', 'スクリプトプロパティ GEMINI_API_KEY が設定されていません。');
     var model = prop_('GEMINI_MODEL', 'gemini-2.5-flash');
     var body = {

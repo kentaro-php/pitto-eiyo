@@ -284,6 +284,124 @@
     return out;
   }
   function nonNeg(v) { var n = num(v); if (n == null) return null; if (n < 0) throw new ValidationError('負の値は入力できません。'); return n; }
+
+  /* ---------- 栄養成分表示のテキスト（OCR の誤認を含む） ---------- */
+  function normalizeLabelText(s) {
+    s = String(s || '');
+    s = s.replace(/[\uFF10-\uFF19\uFF21-\uFF3A\uFF41-\uFF5A]/g, function (ch) { return String.fromCharCode(ch.charCodeAt(0) - 0xFEE0); });
+    s = s.replace(/\u3000/g, ' ').replace(/[．]/g, '.').replace(/[，]/g, ',');
+    s = s.replace(/[（]/g, '(').replace(/[）]/g, ')');
+    s = s.replace(/工ネルギー/g, 'エネルギー');
+    s = s.replace(/[ \t]+/g, ' ');
+    return s;
+  }
+  function parseLabelNum(s) {
+    if (s == null) return null;
+    s = String(s).replace(/[．]/g, '.').replace(/[，]/g, ',');
+    if (/^\d{1,3}(?:,\d{3})+$/.test(s)) s = s.replace(/,/g, '');
+    else s = s.replace(/,/g, '.');
+    s = s.replace(/\.$/, '');
+    var n = Number(s);
+    return isFinite(n) ? n : null;
+  }
+  function clampLabel(key, v) {
+    if (v == null || v < 0) return null;
+    var max = key === 'energy_kcal' ? 5000 : key === 'sodium_mg' ? 30000 : 500;
+    return v <= max ? v : null;
+  }
+  var LABEL_SPECS = [
+    { key: 'satfat_g', re: /飽和脂肪酸/g, kind: 'amount' },
+    { key: 'fiber_g', re: /食物繊維/g, kind: 'amount' },
+    { key: 'sugar_g', re: /糖質/g, kind: 'amount' },
+    { key: 'salt_g', re: /食塩相当量|食塩相当/g, kind: 'amount' },
+    { key: 'sodium_mg', re: /ナトリウム/g, kind: 'amount' },
+    { key: 'protein_g', re: /たん[ばぱパ]{1,3}く質|タンパク質|蛋白質|たん白質/g, kind: 'amount' },
+    { key: 'carb_g', re: /水化物/g, kind: 'amount' },
+    { key: 'fat_g', re: /脂質/g, kind: 'amount' },
+    { key: 'energy_kcal', re: /エネルギー|熱量/g, kind: 'energy' }
+  ];
+  function pickAmount(slice) {
+    var range = slice.match(/(\d+(?:[.,]\d+)?)\s*[~～〜\-－ー]\s*(\d+(?:[.,]\d+)?)/);
+    if (range) {
+      var a = parseLabelNum(range[1]), b = parseLabelNum(range[2]);
+      if (a != null && b != null) return { value: round((a + b) / 2, 2), ranged: true };
+    }
+    var m = slice.match(/(\d+(?:[.,]\d+)?)/);
+    return m ? { value: parseLabelNum(m[1]), ranged: false } : null;
+  }
+  function pickEnergy(slice) {
+    var kcal = slice.match(/(\d+(?:[.,]\d+)?)\s*(?:kcal|キロカロリー)/i);
+    if (kcal) { var k = parseLabelNum(kcal[1]); return k == null ? null : { value: Math.round(k), ranged: false }; }
+    var kj = slice.match(/(\d+(?:[.,]\d+)?)\s*(?:kj|キロジュール)/i);
+    if (kj) { var j = parseLabelNum(kj[1]); return j == null ? null : { value: Math.round(j / 4.184), ranged: false }; }
+    var bare = pickAmount(slice);
+    if (!bare || bare.value == null) return null;
+    return { value: Math.round(bare.value), ranged: bare.ranged };
+  }
+  function detectLabelBasis(text) {
+    var found = [];
+    var m = /100\s*(g|ml)\s*(?:あたり|当たり)/i.exec(text);
+    if (m) found.push({ index: m.index, basis: 'per_100g', grams: null });
+    m = /1\s*食(?:\s*\(?\s*(\d+(?:\.\d+)?)\s*(g|ml)\s*\)?)?\s*(?:あたり|当たり)/i.exec(text);
+    if (m) found.push({ index: m.index, basis: 'per_serving', grams: m[1] ? Number(m[1]) : null });
+    m = /1\s*(?:包装|袋|本|個|缶|枚|杯|瓶)(?:\s*\(?\s*(\d+(?:\.\d+)?)\s*(g|ml)\s*\)?)?\s*(?:あたり|当たり)/i.exec(text);
+    if (m) found.push({ index: m.index, basis: 'per_package', grams: m[1] ? Number(m[1]) : null });
+    if (!found.length) return { basis: null, grams: null };
+    found.sort(function (a, b) { return a.index - b.index; });
+    return found[0];
+  }
+  /**
+   * 栄養成分表示の文字列から 5 項目を取り出す。Tesseract が「炭」を「交」と読むような誤認も吸収する。
+   * 数値が無ければ filled=0。信頼度は端末読み取りなので 0.7 未満（画面では要確認）。
+   */
+  function parseNutritionLabel(text) {
+    var t = normalizeLabelText(text);
+    var out = {
+      basis: null, serving_g: null, package_g: null, name: null, quantity_text: '',
+      energy_kcal: null, protein_g: null, fat_g: null, carb_g: null, salt_g: null,
+      sodium_mg: null, sugar_g: null, fiber_g: null, satfat_g: null,
+      confidence: 0, notes: '', filled: 0
+    };
+    if (!t.trim()) return out;
+    var basis = detectLabelBasis(t);
+    out.basis = basis.basis;
+    if (basis.basis === 'per_package' || basis.basis === 'per_serving') out.serving_g = basis.grams;
+    if (basis.basis === 'per_package' && basis.grams != null) out.package_g = basis.grams;
+    var q = t.match(/内容量\s*[:：]?\s*(\d+(?:\.\d+)?)\s*(g|ml)/i);
+    if (q) {
+      var qn = Number(q[1]);
+      if (qn > 0) { out.quantity_text = q[1] + q[2].toLowerCase(); if (out.package_g == null) out.package_g = qn; }
+    }
+    var hits = [];
+    LABEL_SPECS.forEach(function (spec) {
+      spec.re.lastIndex = 0;
+      var m;
+      while ((m = spec.re.exec(t))) hits.push({ key: spec.key, kind: spec.kind, index: m.index, end: m.index + m[0].length });
+    });
+    hits.sort(function (a, b) { return a.index - b.index || b.end - a.end; });
+    var ranged = false, saltFromSodium = false;
+    for (var i = 0; i < hits.length; i++) {
+      if (out[hits[i].key] != null) continue;
+      var next = null;
+      for (var j = i + 1; j < hits.length; j++) { if (hits[j].index >= hits[i].end) { next = hits[j].index; break; } }
+      var slice = t.slice(hits[i].end, next == null ? hits[i].end + 36 : Math.min(next, hits[i].end + 48));
+      var picked = hits[i].kind === 'energy' ? pickEnergy(slice) : pickAmount(slice);
+      if (!picked || picked.value == null) continue;
+      var v = clampLabel(hits[i].key, picked.value);
+      if (v == null) continue;
+      out[hits[i].key] = v;
+      if (picked.ranged) ranged = true;
+    }
+    if (out.salt_g == null && out.sodium_mg != null) { out.salt_g = sodiumToSalt(out.sodium_mg); saltFromSodium = out.salt_g != null; }
+    if (out.carb_g == null && out.sugar_g != null) out.carb_g = round(out.sugar_g + (out.fiber_g || 0), 1);
+    out.filled = KEYS.filter(function (k) { return out[k] != null; }).length;
+    out.confidence = out.filled === 0 ? 0 : Math.min(0.66, round(0.34 + out.filled * 0.06, 2));
+    var notes = [];
+    if (ranged) notes.push('範囲の表記は中央の値にしました。');
+    if (saltFromSodium) notes.push('ナトリウムから食塩相当量を計算しました。');
+    out.notes = notes.join('');
+    return out;
+  }
   function normalizeProfile(input) {
     input = input || {};
     var out = {
@@ -316,7 +434,8 @@
     normJan: normJan, eanValid: eanValid, eanCheckDigit: eanCheckDigit, isFoodJan: isFoodJan, isCustomJan: isCustomJan, isPseudoJan: isPseudoJan, normSearchText: normSearchText,
     factorFor: factorFor, availableModes: availableModes, defaultAmount: defaultAmount, amountLabel: amountLabel, isLiquid: isLiquid,
     scaleN: scaleN, sodiumToSalt: sodiumToSalt, totals: totals, emptyTotals: emptyTotals,
-    ValidationError: ValidationError, normalizeProduct: normalizeProduct, normalizeProfile: normalizeProfile
+    ValidationError: ValidationError, normalizeProduct: normalizeProduct, normalizeProfile: normalizeProfile,
+    parseNutritionLabel: parseNutritionLabel
   };
 });
 
@@ -350,6 +469,8 @@ function sha256Hex_(s) {
   return bytes.map(function (b) { return ('0' + (b & 0xff).toString(16)).slice(-2); }).join('');
 }
 function str_(v) { return v === null || v === undefined ? '' : String(v); }
+/** スクリプトプロパティの API キー。貼り付け時の空白・引用符では 401 になるので除く */
+function apiKey_(name) { return str_(prop_(name)).replace(/[\s'"]/g, ''); }
 function truthy_(v) { return v === true || v === 'true' || v === 'TRUE' || v === 1 || v === '1'; }
 /** fetch の共通ラッパ。失敗時は null ではなく例外（呼び出し側で握りつぶすか決める） */
 function fetchJson_(url, options) {
@@ -1105,7 +1226,7 @@ var External = (function () {
   /** JAN → ウェブ検索で商品名と栄養成分を読む。見つからない／未設定／失敗は null */
   function webLookup(jan, nameHint) {
     if (prop_('WEB_LOOKUP', '1') !== '1') return null;
-    var key = prop_('CLAUDE_API_KEY');
+    var key = apiKey_('CLAUDE_API_KEY');
     if (!key) return null;
     var cache = null, cacheKey = 'weblookup:' + jan;
     try { cache = CacheService.getScriptCache(); } catch (e) { cache = null; }
@@ -1600,12 +1721,26 @@ var Ocr = (function () {
     if (data.length > 7000000) throw new ApiError('validation', '画像が大きすぎます（5MB以下にしてください）。', { field: 'image_base64' });
     var mediaType = ['image/jpeg', 'image/png', 'image/webp', 'image/gif'].indexOf(params.media_type) >= 0 ? params.media_type : 'image/jpeg';
     var provider = prop_('OCR_PROVIDER', 'claude');
-    var raw = provider === 'gemini' ? gemini_(data, mediaType) : claude_(data, mediaType);
-    return { result: normalize_(raw.json), provider: provider, model: raw.model };
+    if (provider === 'gemini') {
+      var only = gemini_(data, mediaType);
+      return { result: normalize_(only.json), provider: 'gemini', model: only.model };
+    }
+    try {
+      var raw = claude_(data, mediaType);
+      return { result: normalize_(raw.json), provider: 'claude', model: raw.model };
+    } catch (e) {
+      // Claude のキーが無効・未設定でも、Gemini のキーがあれば写真から同じ項目を埋める
+      var authFailed = e instanceof ApiError && e.code === 'internal' && /キーが無効|設定されていません/.test(str_(e.message));
+      if (authFailed && apiKey_('GEMINI_API_KEY')) {
+        var g = gemini_(data, mediaType);
+        return { result: normalize_(g.json), provider: 'gemini', model: g.model };
+      }
+      throw e;
+    }
   }
 
   function claude_(data, mediaType) {
-    var key = prop_('CLAUDE_API_KEY');
+    var key = apiKey_('CLAUDE_API_KEY');
     if (!key) throw new ApiError('internal', 'スクリプトプロパティ CLAUDE_API_KEY が設定されていません。');
     var model = prop_('CLAUDE_MODEL', 'claude-opus-5-5');
     // OCR は refusal を ocr_refused で扱うため、server-side fallback の beta 依存は置かない（未許可 org で 400 になるのを避ける）
@@ -1639,7 +1774,7 @@ var Ocr = (function () {
   }
 
   function gemini_(data, mediaType) {
-    var key = prop_('GEMINI_API_KEY');
+    var key = apiKey_('GEMINI_API_KEY');
     if (!key) throw new ApiError('internal', 'スクリプトプロパティ GEMINI_API_KEY が設定されていません。');
     var model = prop_('GEMINI_MODEL', 'gemini-2.5-flash');
     var body = {
